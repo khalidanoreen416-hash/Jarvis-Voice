@@ -20,8 +20,9 @@ if platform == 'android':
     TextToSpeech = autoclass('android.speech.tts.TextToSpeech')
     Locale = autoclass('java.util.Locale')
 
-# Yahan apni Free Groq API Key dalein
+# Yahan apni Free Groq API Key dalein (https://groq.com se free milti hai)
 GROQ_API_KEY = "YAHAN_APNI_GROQ_API_KEY_DALEIN"
+
 
 class SpeechListener(PythonJavaClass):
     __javainterfaces__ = ['android/speech/RecognitionListener']
@@ -68,7 +69,7 @@ class JarvisAndroidApp(App):
             self._init_tts()
 
         self.layout = BoxLayout(orientation='vertical', padding=30, spacing=20)
-        
+
         self.status_label = Label(
             text="JARVIS Online Hai!\nNeeche button dabayein aur hukam dein",
             font_size='20sp',
@@ -191,6 +192,7 @@ class JarvisAndroidApp(App):
                     return
 
         self.update_status(f"Maaf kijiye, '{app_name}' phone mein nahi mila.")
+
 
 if __name__ == '__main__':
     JarvisAndroidApp().run()
