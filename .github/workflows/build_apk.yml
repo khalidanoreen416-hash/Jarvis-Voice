@@ -24,6 +24,36 @@ jobs:
         with:
           gradle-version: '8.5'
 
+      - name: Auto-Fix Manifest and API URL
+        run: |
+          python3 -c '
+          import os
+          os.makedirs("app/src/main", exist_ok=True)
+          ns = "http://" + "schemas.android" + ".com/apk/res/android"
+          manifest = f"""<?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="{ns}">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+              <application
+                  android:allowBackup="true"
+                  android:label="JARVIS AI"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>"""
+          with open("app/src/main/AndroidManifest.xml", "w") as f:
+              f.write(manifest.strip())
+          '
+          sed -i 's|https://groq.com|https://groq.com|g' app/src/main/java/com/jarvis/ai/MainActivity.kt || true
+
       - name: Build Debug APK
         run: gradle assembleDebug
 
