@@ -1,11 +1,6 @@
-import os
-import sys
 import json
-import asyncio
 import threading
-import webbrowser
 import requests
-import edge_tts
 from kivy.app import App
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -13,163 +8,189 @@ from kivy.uix.label import Label
 from kivy.clock import Clock
 from kivy.utils import platform
 
-# Yahan apni Free Groq API Key dalein (groq.com se free milti hai)
+if platform == 'android':
+    from jnius import autoclass, PythonJavaClass, java_method
+    from android.runnable import run_on_ui_thread
+    from android.permissions import request_permissions, Permission
+
+    PythonActivity = autoclass('org.kivy.android.PythonActivity')
+    Intent = autoclass('android.content.Intent')
+    RecognizerIntent = autoclass('android.speech.RecognizerIntent')
+    SpeechRecognizer = autoclass('android.speech.SpeechRecognizer')
+    TextToSpeech = autoclass('android.speech.tts.TextToSpeech')
+    Locale = autoclass('java.util.Locale')
+
+# Yahan apni Free Groq API Key dalein
 GROQ_API_KEY = "YAHAN_APNI_GROQ_API_KEY_DALEIN"
 
-class JarvisApp(App):
+class SpeechListener(PythonJavaClass):
+    __javainterfaces__ = ['android/speech/RecognitionListener']
+    __javacontext__ = 'app'
+
+    def __init__(self, callback):
+        super().__init__()
+        self.callback = callback
+
+    @java_method('(Landroid/os/Bundle;)V')
+    def onResults(self, results):
+        matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+        if matches and matches.size() > 0:
+            self.callback(matches.get(0))
+
+    @java_method('(I)V')
+    def onError(self, error):
+        self.callback(None)
+
+    @java_method('()V')
+    def onReadyForSpeech(self): pass
+    @java_method('()V')
+    def onBeginningOfSpeech(self): pass
+    @java_method('(F)V')
+    def onRmsChanged(self, rmsdB): pass
+    @java_method('([B)V')
+    def onBufferReceived(self, buffer): pass
+    @java_method('()V')
+    def onEndOfSpeech(self): pass
+    @java_method('(Landroid/os/Bundle;)V')
+    def onPartialResults(self, partialResults): pass
+    @java_method('(ILandroid/os/Bundle;)V')
+    def onEvent(self, eventType, params): pass
+
+
+class JarvisAndroidApp(App):
     def build(self):
-        self.layout = BoxLayout(orientation='vertical', padding=20, spacing=20)
+        self.tts = None
+        if platform == 'android':
+            request_permissions([
+                Permission.RECORD_AUDIO,
+                Permission.INTERNET
+            ])
+            self._init_tts()
+
+        self.layout = BoxLayout(orientation='vertical', padding=30, spacing=20)
         
         self.status_label = Label(
-            text="JARVIS Tayyar Hai!\nNeeche button dabayein aur bolein",
+            text="JARVIS Online Hai!\nNeeche button dabayein aur hukam dein",
             font_size='20sp',
-            halign='center'
+            halign='center',
+            valign='middle'
         )
+        self.status_label.bind(size=self.status_label.setter('text_size'))
         self.layout.add_widget(self.status_label)
 
         self.talk_btn = Button(
             text="🎙️ JARVIS Se Baat Karein",
             font_size='22sp',
-            size_hint=(1, 0.3),
-            background_color=(0, 0.7, 1, 1)
+            size_hint=(1, 0.25),
+            background_color=(0.1, 0.6, 1, 1)
         )
-        self.talk_btn.bind(on_press=self.start_listening_thread)
+        self.talk_btn.bind(on_press=self.start_listening)
         self.layout.add_widget(self.talk_btn)
 
         return self.layout
 
+    @run_on_ui_thread
+    def _init_tts(self):
+        activity = PythonActivity.mActivity
+        self.tts = TextToSpeech(activity, None)
+        self.tts.setLanguage(Locale("ur", "PK"))
+
     def update_status(self, text):
         Clock.schedule_once(lambda dt: setattr(self.status_label, 'text', text))
 
-    def start_listening_thread(self, instance):
-        threading.Thread(target=self.process_voice, daemon=True).start()
-
-    def process_voice(self):
+    def start_listening(self, instance):
         self.update_status("Sun raha hoon... Bolein!")
-        user_text = self.listen_mic()
-        
+        if platform == 'android':
+            self._start_android_stt()
+
+    @run_on_ui_thread
+    def _start_android_stt(self):
+        activity = PythonActivity.mActivity
+        self.recognizer = SpeechRecognizer.createSpeechRecognizer(activity)
+        self.listener = SpeechListener(self.on_speech_result)
+        self.recognizer.setRecognitionListener(self.listener)
+
+        intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ur-PK")
+        self.recognizer.startListening(intent)
+
+    def on_speech_result(self, user_text):
         if not user_text:
-            self.update_status("Awaaz samajh nahi aayi. Dobara koshish karein.")
+            self.update_status("Awaaz clear nahi thi, dobara button dabayein.")
             return
 
         self.update_status(f"Aap: {user_text}\nJARVIS soch raha hai...")
-        ai_reply, action, target = self.ask_jarvis_brain(user_text)
-        
-        self.update_status(f"JARVIS: {ai_reply}")
-        self.speak_text(ai_reply)
-        
-        if action == "open_app":
-            self.execute_command(target)
+        threading.Thread(target=self.handle_ai_response, args=(user_text,), daemon=True).start()
 
-    def listen_mic(self):
-        # PC aur Android ke liye voice input
-        try:
-            import speech_recognition as sr
-            r = sr.Recognizer()
-            with sr.Microphone() as source:
-                r.adjust_for_ambient_noise(source, duration=0.5)
-                audio = r.listen(source, timeout=5)
-            return r.recognize_google(audio, language="ur-PK") # Urdu + English dono samjhega
-        except Exception as e:
-            print("Mic Error:", e)
-            return None
+    def handle_ai_response(self, user_text):
+        reply, action, target = self.ask_groq(user_text)
+        self.update_status(f"JARVIS: {reply}")
+        self.speak_urdu(reply)
 
-    def ask_jarvis_brain(self, prompt):
+        if action == "open_app" and target:
+            Clock.schedule_once(lambda dt: self.open_any_android_app(target), 1.5)
+
+    def ask_groq(self, prompt):
         url = "https://groq.com"
         headers = {
             "Authorization": f"Bearer {GROQ_API_KEY}",
             "Content-Type": "application/json"
         }
-        
         system_prompt = """
-        Tum JARVIS ho, ek smart AI voice assistant. User se Urdu/Hindi mein natural aur respectful tareeqe se baat karo.
-        Agar user koi app kholne, website chalane, ya system control karne ko kahe, toh sirf JSON format mein jawab do:
-        {"reply": "Ji sir, YouTube khol raha hoon", "action": "open_app", "target": "youtube"}
-        Target mein app ka naam likho (jaise: youtube, whatsapp, chrome, calculator, notepad, settings, camera).
-        Agar aam baat ho toh:
+        Tum JARVIS ho, user ke Android phone ke AI assistant. Roman Urdu mein mukhtasar aur natural jawab do.
+        Agar user koi bhi app kholne, settings kholne, ya phone control karne ko kahe, toh sirf JSON return karo:
+        {"reply": "Ji sir, app khol raha hoon", "action": "open_app", "target": "app ka naam english mein (jaise whatsapp, youtube, camera, settings, tiktok, facebook, gallery, calculator)"}
+        Agar aam sawal ya baat cheet ho toh:
         {"reply": "Tumhara jawab yahan", "action": "chat", "target": ""}
-        Sirf valid JSON return karo, koi extra text nahi.
+        Sirf valid JSON do, koi extra text nahi.
         """
-
         data = {
             "model": "llama-3.3-70b-versatile",
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt}
             ],
-            "temperature": 0.5
+            "temperature": 0.4
         }
-
         try:
             res = requests.post(url, headers=headers, json=data, timeout=15).json()
-            content = res['choices'][0]['message']['content']
+            content = res['choices'][0]['message']['content'].strip()
+            if content.startswith("```"):
+                content = content.replace("```json", "").replace("```", "").strip()
             parsed = json.loads(content)
             return parsed.get("reply", ""), parsed.get("action", "chat"), parsed.get("target", "")
-        except Exception as e:
-            return "Maaf kijiye, internet ya server mein masla aa raha hai.", "chat", ""
+        except Exception:
+            return "Maaf kijiye, internet connection check karein.", "chat", ""
 
-    def speak_text(self, text):
-        async def _speak():
-            communicate = edge_tts.Communicate(text, "ur-PK-AsadNeural") # Mardana Urdu Voice
-            await communicate.save("reply.mp3")
-            
-            if platform == 'win':
-                os.system("start /min wmplayer /play /close reply.mp3")
-            elif platform == 'android':
-                from jnius import autoclass
-                MediaPlayer = autoclass('android.media.MediaPlayer')
-                player = MediaPlayer()
-                player.setDataSource("reply.mp3")
-                player.prepare()
-                player.start()
+    @run_on_ui_thread
+    def speak_urdu(self, text):
+        if platform == 'android' and self.tts:
+            self.tts.speak(text, TextToSpeech.QUEUE_FLUSH, None, "jarvis_msg")
 
-        asyncio.run(_speak())
+    def open_any_android_app(self, app_name):
+        if platform != 'android':
+            return
+        app_name = app_name.lower().strip()
+        activity = PythonActivity.mActivity
+        pm = activity.getPackageManager()
 
-    def execute_command(self, target):
-        target = target.lower().strip()
-        
-        # Windows Control
-        if platform == 'win':
-            if "youtube" in target:
-                webbrowser.open("https://youtube.com")
-            elif "chrome" in target:
-                os.system("start chrome")
-            elif "notepad" in target:
-                os.system("start notepad")
-            elif "calculator" in target:
-                os.system("start calc")
-            elif "whatsapp" in target:
-                webbrowser.open("https://whatsapp.com")
-            elif "shutdown" in target:
-                os.system("shutdown /s /t 10")
-            else:
-                os.system(f"start {target}")
+        if "setting" in app_name:
+            activity.startActivity(Intent("android.settings.SETTINGS"))
+            return
 
-        # Android Control
-        elif platform == 'android':
-            from jnius import autoclass
-            PythonActivity = autoclass('org.kivy.android.PythonActivity')
-            Intent = autoclass('android.content.Intent')
-            Uri = autoclass('android.net.Uri')
-            pm = PythonActivity.mActivity.getPackageManager()
+        packages = pm.getInstalledApplications(0)
+        for i in range(packages.size()):
+            app_info = packages.get(i)
+            label = str(pm.getApplicationLabel(app_info)).lower()
+            pkg_name = str(app_info.packageName).lower()
+            if app_name in label or app_name in pkg_name:
+                launch_intent = pm.getLaunchIntentForPackage(app_info.packageName)
+                if launch_intent:
+                    activity.startActivity(launch_intent)
+                    return
 
-            packages = {
-                "whatsapp": "com.whatsapp",
-                "youtube": "com.google.android.youtube",
-                "chrome": "com.android.chrome",
-                "instagram": "com.instagram.android",
-                "tiktok": "com.zhiliaoapp.musically",
-                "settings": "android.settings.SETTINGS"
-            }
-
-            if target in packages:
-                if target == "settings":
-                    intent = Intent(packages[target])
-                    PythonActivity.mActivity.startActivity(intent)
-                else:
-                    intent = pm.getLaunchIntentForPackage(packages[target])
-                    if intent:
-                        PythonActivity.mActivity.startActivity(intent)
+        self.update_status(f"Maaf kijiye, '{app_name}' phone mein nahi mila.")
 
 if __name__ == '__main__':
-    JarvisApp().run()
+    JarvisAndroidApp().run()
