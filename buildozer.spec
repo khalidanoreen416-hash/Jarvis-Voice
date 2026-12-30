@@ -6,7 +6,7 @@ source.dir = .
 source.include_exts = py,png,jpg,kv,atlas
 version = 1.0
 
-requirements = python3==3.11.5,kivy==2.3.0,requests,certifi,charset-normalizer,idna,urllib3,pyjnius,android
+requirements = hostpython3==3.11.5,python3==3.11.5,kivy==2.3.0,requests,certifi,charset-normalizer,idna,urllib3,pyjnius,android
 
 orientation = portrait
 fullscreen = 0
